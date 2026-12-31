@@ -1,27 +1,49 @@
 # Aslame Bot — Telegram Mini App
 
-HTML/CSS/JavaScript frontend with a Vercel serverless API and Firebase Admin SDK.
-
-## Vercel deployment
-1. Import `b22546690-oss/Aslame-bot` into Vercel.
-2. Select Framework Preset: Other. Leave Build Command empty and set Output Directory to `.`.
-3. Add these Environment Variables in Vercel:
-   - `BOT_TOKEN`: Telegram bot token.
-   - `ADMIN_KEY`: long random admin secret.
-   - `FIREBASE_SERVICE_ACCOUNT_JSON`: complete Firebase service-account JSON as one-line JSON.
-   - `APP_ORIGIN`: deployed origin, e.g. `https://your-project.vercel.app`.
-4. Create a Firestore database in Firebase.
-5. Set the deployed URL as the Mini App URL in BotFather.
-6. Make the bot an administrator in every channel it must verify.
+A mobile-first Telegram Mini App with required-channel verification, paid channel tasks, referrals, wallet balance, withdrawals and an admin dashboard.
 
 ## Pages
-- `/` — Telegram Mini App
-- `/admin.html` — Admin settings and task creation
-- `/api?action=health` — API health check
 
-## Security and readiness notes
-- Never commit Firebase service-account JSON or bot tokens. Keep them in Vercel server-side Environment Variables, not browser-visible variables.
-- The Mini App must be opened inside Telegram; direct browser access cannot authenticate a Telegram user.
-- Channel checks require the bot to be an administrator in each channel.
-- Set the real bot username and configure its Mini App in BotFather before sharing referral links.
-- This is an initial deployable foundation, not a production-ready earning platform. Referral crediting, withdrawal approval/rejection controls, hardened admin sessions, rate limiting, and end-to-end tests remain to be completed before real users or money are involved.
+- `/` — Telegram Mini App
+- `/admin.html` — Admin dashboard
+- `/api?action=health` — API configuration health check
+
+## Deploy on Vercel
+
+Import `b22546690-oss/Aslame-bot` into Vercel. Use the **Other** framework preset, leave the build command empty, and use `.` as the output directory.
+
+Add these server-side Environment Variables in the Vercel project:
+
+| Variable | Purpose |
+| --- | --- |
+| `BOT_TOKEN` | Telegram bot token. Keep private. |
+| `BOT_USERNAME` | Bot username without the @ sign, for referral links. |
+| `ADMIN_KEY` | A long, unique admin password. |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Full Firebase service-account JSON on one line. |
+| `APP_ORIGIN` | Production origin, e.g. `https://aslame-bot.vercel.app`. |
+
+Then create a Firestore database in Firebase, set the Mini App URL in BotFather, and redeploy after adding or changing environment variables.
+
+## Telegram channel permissions
+
+Make the bot an **administrator** in every required channel and every task channel. The bot uses Telegram's `getChatMember` API to verify membership. A channel must be configured with its title, chat ID (such as `@channelname` or a numeric ID), and a `https://t.me/...` join URL.
+
+## Admin setup
+
+Open `/admin.html` and sign in using `ADMIN_KEY`. Configure the bot username, mandatory channels, referral bonus and minimum withdrawal. Create tasks with a reward and completion cap. The dashboard supports task editing, pausing, deletion, withdrawal approval/rejection, and user listing.
+
+The admin key is held in the page's memory for the current session; it is not written to local storage. Bot tokens and Firebase credentials are never displayed in the admin page.
+
+## How rewards work
+
+- A user must verify all mandatory channels before using the app.
+- Each task checks membership with Telegram and credits its reward once per user. The task completion cap is enforced transactionally.
+- A referral is attached when a new user opens the Mini App through a `startapp` referral link. The referrer receives the configured bonus once the new user verifies a mandatory channel.
+- A withdrawal request reserves the requested amount from the user's balance. Approval completes the request; rejection refunds the reserved amount.
+
+## Important deployment notes
+
+- Firebase and Telegram credentials are intentionally not committed to this repository.
+- The earning features require the Vercel environment variables and a working Firestore database. Until those are configured, the app will show a setup error.
+- Keep the bot token, Firebase service account and admin key private. Do not paste them into public chat or commit them to GitHub.
+- Before handling real money, run end-to-end tests with test accounts and small test rewards. The app is an implementation baseline, not a substitute for a security review or payment-provider integration.
