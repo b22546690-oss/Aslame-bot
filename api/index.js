@@ -69,7 +69,7 @@ function adminAllowed(req) {
   return Boolean(process.env.ADMIN_KEY) && req.headers["x-admin-key"] === process.env.ADMIN_KEY;
 }
 async function getSettings() {
-  return await read("settings/main") || { channels: [], referralBonus: 5, minWithdraw: 50, botUsername: "" };
+  return await read("settings/main") || { channels: [], referralBonus: 5, minWithdraw: 50, botUsername: "", deviceProtection: true, ipProtection: true };
 }
 function values(obj) { return Object.entries(obj || {}).map(([id, value]) => ({ id, ...value })); }
 function safeTask(id, d) {
@@ -264,7 +264,7 @@ export default async function handler(req, res) {
       if(wasCreated&&newReferrer) await notifyTelegram(newReferrer,"🎉 <b>আপনার নতুন রেফারেল এসেছে!</b>\nনতুন ইউজার: "+String(user.first_name||"User").replace(/[<>]/g,"")+"\nস্ট্যাটাস: ⏳ Pending\n\nআপনার বোনাস চ্যানেল ভেরিফিকেশন সম্পন্ন হলে যোগ হবে।");
       const [profile, settings, tasks] = await Promise.all([read("users/" + uid), getSettings(), read("tasks")]);
       const botUsername = settings.botUsername || process.env.BOT_USERNAME || "";
-      return send(res, 200, { user: { ...profile, telegramId: uid }, settings: { ...settings, botUsername }, tasks: values(tasks || {}).filter(t => t.active !== false).map(t => safeTask(t.id, t)) });
+      return send(res, 200, { user: { ...profile, telegramId: uid }, settings: { ...settings, botUsername }, tasks: values(tasks || {}).filter(t => t.active !== false).map(t => safeTask(t.id, t)), submissions: values(await read("submissions") || {}).filter(x => x.uid === uid).map(x => ({ taskId:x.taskId, status:x.status })) });
     }
     if (action === "verify-channel" && req.method === "POST") {
       const channelId = String(req.body?.channelId || "");
