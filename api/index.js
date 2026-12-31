@@ -20,7 +20,7 @@ function verifyTelegram(initData) {
   const hash = params.get("hash");
   if (!hash) return null;
   params.delete("hash");
-  const check = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => \`\${k}=\${v}\`).join("\n");
+  const check = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join("\n");
   const secret = crypto.createHmac("sha256", "WebAppData").update(token).digest();
   const expected = crypto.createHmac("sha256", secret).update(check).digest("hex");
   const a = Buffer.from(hash, "hex"), b = Buffer.from(expected, "hex");
