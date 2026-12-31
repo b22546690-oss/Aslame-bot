@@ -257,7 +257,8 @@ export default async function handler(req, res) {
       const referralCode = String(req.query?.ref || "");
       const settingsBefore = await getSettings();
       const deviceId=String(req.headers["x-device-id"]||"").slice(0,160);
-      const ip=String(req.headers["x-forwarded-for"]||req.socket?.remoteAddress||"").split(",")[0].trim();
+      const trustedIpHeader=req.headers["x-real-ip"]||req.headers["x-forwarded-for"]||req.headers["x-vercel-forwarded-for"]||req.socket?.remoteAddress||"";
+      const ip=String(Array.isArray(trustedIpHeader)?trustedIpHeader[0]:trustedIpHeader).split(",")[0].trim().replace(/^::ffff:/i,"");
       const deviceHash=deviceId?hashValue(deviceId):"";
       const ipHash=ip?hashValue(ip):"";
       let wasCreated=false, newReferrer=null;
@@ -268,6 +269,7 @@ export default async function handler(req, res) {
             const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.deviceHash===deviceHash);
             if(duplicate) throw new Error("এই ডিভাইস থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে।");
           }
+          if(settings.ipProtection!==false && !ipHash) throw new Error("আপনার IP ঠিকানা যাচাই করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।");
           if(settings.ipProtection!==false && ipHash){
             const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.ipHash===ipHash);
             if(duplicate) throw new Error("এই IP ঠিকানা থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে। অন্য নেটওয়ার্ক ব্যবহার করুন বা সাপোর্টে যোগাযোগ করুন।");
