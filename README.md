@@ -19,10 +19,10 @@ Add these server-side Environment Variables in the Vercel project:
 | `BOT_TOKEN` | Telegram bot token. Keep private. |
 | `BOT_USERNAME` | Bot username without the @ sign, for referral links. |
 | `ADMIN_KEY` | A long, unique admin password. |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Full Firebase service-account JSON on one line. |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Full Firebase service-account JSON on one line. |\n| `FIREBASE_DATABASE_URL` | Exact Firebase Realtime Database URL from Firebase Console → Realtime Database. |
 | `APP_ORIGIN` | Production origin, e.g. `https://aslame-bot.vercel.app`. |
 
-Then create a Firestore database in Firebase, set the Mini App URL in BotFather, and redeploy after adding or changing environment variables.
+Create or use a Firebase Realtime Database, copy its exact database URL from Firebase Console → Realtime Database, add it as `FIREBASE_DATABASE_URL`, set the Mini App URL in BotFather, and redeploy after adding or changing environment variables.
 
 ## Telegram channel permissions
 
@@ -44,6 +44,6 @@ The admin key is held in the page's memory for the current session; it is not wr
 ## Important deployment notes
 
 - Firebase and Telegram credentials are intentionally not committed to this repository.
-- The earning features require the Vercel environment variables and a working Firestore database. Until those are configured, the app will show a setup error.
+- The earning features require the Vercel environment variables and a working Firebase Realtime Database. Data is stored under `settings/main`, `users`, `tasks`, and `withdrawals`. Until those are configured, the app will show a setup error.
 - Keep the bot token, Firebase service account and admin key private. Do not paste them into public chat or commit them to GitHub.
 - Before handling real money, run end-to-end tests with test accounts and small test rewards. The app is an implementation baseline, not a substitute for a security review or payment-provider integration.
