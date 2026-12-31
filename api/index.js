@@ -100,6 +100,32 @@ function deviceOwner(root, uid, deviceHash) {
   root.devices[deviceHash] = owner;
   return owner === uid ? null : owner;
 }
+// Pays the referrer once the invited user has verified every required channel and finished every task.
+// Paused tasks and tasks with no slots left are not counted, since the user cannot do them.
+function creditReferral(root, uid, settings) {
+  const profile = root.users[uid];
+  if (!profile || profile.status === "blocked" || profile.referralCredited || !profile.referredBy || profile.referredBy === uid) return null;
+  const referrer = root.users[String(profile.referredBy)];
+  if (!referrer) return null;
+  const verified = new Set(profile.verifiedChannels || []);
+  if (!(settings.channels || []).every(c => verified.has(String(c.id)))) return null;
+  const done = new Set(profile.completedTasks || []);
+  const remaining = Object.entries(root.tasks || {}).some(([id, t]) => t && t.active !== false && !done.has(id) && Number(t.completed || 0) < Number(t.limit));
+  if (remaining) return null;
+  const bonus = Number(settings.referralBonus ?? 5);
+  profile.referralCredited = true;
+  profile.referralCreditedAt = Date.now();
+  profile.referralStatus = "credited";
+  referrer.balance = Number(referrer.balance || 0) + bonus;
+  referrer.totalEarned = Number(referrer.totalEarned || 0) + bonus;
+  referrer.referralCount = Number(referrer.referralCount || 0) + 1;
+  referrer.pendingReferralCount = Math.max(0, Number(referrer.pendingReferralCount || 0) - 1);
+  return { referrerId: String(profile.referredBy), bonus, balance: referrer.balance, name: String(profile.name || "User").replace(/[<>&]/g, "") };
+}
+async function notifyReferralBonus(credit) {
+  if (!credit) return;
+  await notifyTelegram(credit.referrerId, "✅ <b>রেফারেল বোনাস যোগ হয়েছে!</b>\nইউজার: " + credit.name + "\nবোনাস: ৳" + credit.bonus + "\nবর্তমান ব্যালেন্স: ৳" + credit.balance);
+}
 function values(obj) { return Object.entries(obj || {}).map(([id, value]) => ({ id, ...value })); }
 function safeTask(id, d) {
   return { id, title: d.title, description: d.description || "", type: d.type || "channel", channelId: d.channelId || "", channelUrl: d.channelUrl || d.taskUrl || "", reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false };
@@ -250,7 +276,9 @@ export default async function handler(req, res) {
       if (action === "admin-submission-action" && req.method === "POST") {
         const {id,decision,note=""}=req.body||{};
         if(!id||!["approve","reject"].includes(decision)) return send(res,400,{error:"Choose approve or reject."});
+        let credit=null;
         await transactRoot(root=>{
+          credit=null;
           const item=root.submissions?.[String(id)]; if(!item) throw new Error("Submission not found.");
           if(item.status!=="pending") throw new Error("This submission has already been reviewed.");
           item.status=decision==="approve"?"approved":"rejected"; item.adminNote=String(note).slice(0,300); item.processedAt=Date.now();
@@ -262,8 +290,11 @@ export default async function handler(req, res) {
             u.completedTasks=[...new Set([...(u.completedTasks||[]),String(item.taskId)])];
             task.completed=Number(task.completed||0)+1; root.tasks[String(item.taskId)]=task; root.users[String(item.uid)]=u;
           }
-          root.submissions[String(id)]=item; return root;
+          root.submissions[String(id)]=item;
+          if(decision==="approve") credit=creditReferral(root,String(item.uid),root.settings.main||{});
+          return root;
         });
+        await notifyReferralBonus(credit);
         return send(res,200,{ok:true});
       }
       return send(res, 404, { error: "Unknown admin action." });
@@ -324,7 +355,10 @@ export default async function handler(req, res) {
         return root;
       });
       if(banned) return send(res,403,{error:bannedMessage,banned:true});
-      if(wasCreated&&newReferrer) await notifyTelegram(newReferrer,"🎉 <b>আপনার নতুন রেফারেল এসেছে!</b>\nনতুন ইউজার: "+String(user.first_name||"User").replace(/[<>]/g,"")+"\nস্ট্যাটাস: ⏳ Pending\n\nআপনার বোনাস চ্যানেল ভেরিফিকেশন সম্পন্ন হলে যোগ হবে।");
+      let credit=null;
+      await transactRoot(root=>{ credit=creditReferral(root,uid,root.settings.main||settingsBefore); return root; });
+      await notifyReferralBonus(credit);
+      if(wasCreated&&newReferrer) await notifyTelegram(newReferrer,"🎉 <b>আপনার নতুন রেফারেল এসেছে!</b>\nনতুন ইউজার: "+String(user.first_name||"User").replace(/[<>]/g,"")+"\nস্ট্যাটাস: ⏳ Pending\n\nবন্ধু চ্যানেল ভেরিফাই করে সব টাস্ক সম্পন্ন করলে বোনাস যোগ হবে।");
       const [profile, settings, tasks] = await Promise.all([read("users/" + uid), getSettings(), read("tasks")]);
       const botUsername = settings.botUsername || process.env.BOT_USERNAME || "";
       return send(res, 200, { user: { ...profile, telegramId: uid }, settings: { ...settings, botUsername }, tasks: values(tasks || {}).filter(t => t.active !== false).map(t => safeTask(t.id, t)), submissions: values(await read("submissions") || {}).filter(x => x.uid === uid).map(x => ({ taskId:x.taskId, status:x.status })) });
@@ -335,28 +369,17 @@ export default async function handler(req, res) {
       const isMember = await telegramMember(channelId, uid);
       if (!isMember) return send(res, 200, { joined: false });
       const settings = await getSettings();
-      const required = (settings.channels || []).some(c => String(c.id) === channelId);
+      let credit = null;
       await transactRoot(root => {
         const profile = root.users[uid] || {};
         const verified = new Set(profile.verifiedChannels || []);
         verified.add(channelId);
         profile.verifiedChannels = [...verified];
-        const allRequired=(settings.channels||[]).every(c=>verified.has(String(c.id)));
-        if (allRequired && !profile.referralCredited && profile.referredBy && profile.referredBy !== uid) {
-          const referrer = root.users[String(profile.referredBy)];
-          if (referrer) {
-            const bonus = Number(settings.referralBonus || 0);
-            profile.referralCredited = true;
-            profile.referralCreditedAt = Date.now();
-            referrer.balance = Number(referrer.balance || 0) + bonus;
-            referrer.totalEarned = Number(referrer.totalEarned || 0) + bonus;
-            referrer.referralCount = Number(referrer.referralCount || 0) + 1;
-            referrer.pendingReferralCount = Math.max(0,Number(referrer.pendingReferralCount||0)-1);
-          }
-        }
         root.users[uid] = profile;
+        credit = creditReferral(root, uid, settings);
         return root;
       });
+      await notifyReferralBonus(credit);
       return send(res, 200, { joined: true });
     }
     if (action === "submit-task-screenshot" && req.method === "POST") {
@@ -380,8 +403,9 @@ export default async function handler(req, res) {
       const task = await read("tasks/" + taskId);
       if (!task || task.active === false || task.type==="screenshot") return send(res, 404, { error: "This task requires screenshot submission or is unavailable." });
       if (!await telegramMember(task.channelId, uid)) return send(res, 403, { error: "Join the task channel first, then verify." });
-      let reward = 0;
+      let reward = 0, credit = null;
       await transactRoot(root => {
+        credit = null;
         const freshTask = root.tasks[taskId], profile = root.users[uid] || {};
         if (!freshTask || freshTask.active === false) throw new Error("Task is unavailable.");
         const completed = profile.completedTasks || [];
@@ -394,8 +418,10 @@ export default async function handler(req, res) {
         profile.completedTasks = [...completed, taskId];
         root.tasks[taskId] = freshTask;
         root.users[uid] = profile;
+        credit = creditReferral(root, uid, root.settings.main || {});
         return root;
       });
+      await notifyReferralBonus(credit);
       return send(res, 200, { ok: true, reward });
     }
     if (action === "withdraw" && req.method === "POST") {
