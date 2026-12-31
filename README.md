@@ -1,4 +1,4 @@
-# Aslame Bot — Telegram Mini App
+# 𝗕𝗞𝗔𝗦𝗛 𝗜𝗡𝗖𝗢𝗠𝗘 — Telegram Mini App
 
 A mobile-first Telegram Mini App with required-channel verification, paid channel tasks, referrals, wallet balance, withdrawals and an admin dashboard.
 
