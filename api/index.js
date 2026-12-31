@@ -85,12 +85,26 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   const action = req.query?.action || req.body?.action;
   try {
-    if (action === "health") return send(res, 200, {
-      ok: true, service: "Aslame Bot API", database: "Firebase Realtime Database",
-      firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
-      realtimeDatabaseConfigured: Boolean(process.env.FIREBASE_DATABASE_URL),
-      telegramConfigured: Boolean(process.env.BOT_TOKEN)
-    });
+    if (action === "health") {
+      let databaseConnection = false;
+      let databaseError = null;
+      try {
+        await database().ref("/").get();
+        databaseConnection = true;
+      } catch (error) {
+        databaseError = String(error?.code || error?.message || "Database connection failed").slice(0, 200);
+      }
+      return send(res, databaseConnection ? 200 : 503, {
+        ok: databaseConnection,
+        service: "Aslame Bot API",
+        database: "Firebase Realtime Database",
+        firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
+        realtimeDatabaseConfigured: Boolean(process.env.FIREBASE_DATABASE_URL),
+        databaseConnection,
+        ...(databaseError ? { databaseError } : {}),
+        telegramConfigured: Boolean(process.env.BOT_TOKEN)
+      });
+    }
     if (action === "admin-login" && req.method === "POST") {
       if (!process.env.ADMIN_KEY || req.body?.key !== process.env.ADMIN_KEY) return send(res, 401, { error: "Invalid admin key" });
       return send(res, 200, { ok: true });
