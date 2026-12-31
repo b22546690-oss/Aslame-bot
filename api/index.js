@@ -110,7 +110,7 @@ export default async function handler(req, res) {
       }
       return send(res, databaseConnection ? 200 : 503, {
         ok: databaseConnection,
-        service: "Aslame Bot API",
+        service: "𝗕𝗞𝗔𝗦𝗛 𝗜𝗡𝗖𝗢𝗠𝗘 API",
         database: "Firebase Realtime Database",
         firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
         realtimeDatabaseConfigured: Boolean(process.env.FIREBASE_DATABASE_URL),
