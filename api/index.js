@@ -62,7 +62,15 @@ async function telegramMember(channelId, uid) {
   if (!process.env.BOT_TOKEN) throw new Error("BOT_TOKEN is not configured in Vercel.");
   const response = await fetch("https://api.telegram.org/bot" + process.env.BOT_TOKEN + "/getChatMember?chat_id=" + encodeURIComponent(channelId) + "&user_id=" + encodeURIComponent(uid));
   const data = await response.json();
-  if (!data.ok) throw new Error(data.description || "Telegram could not verify this channel. Check the channel ID and bot admin permission.");
+  if (!data.ok) {
+    if (data.description === "Bad Request: chat not found") {
+      throw new Error("Telegram চ্যানেলটি খুঁজে পায়নি। Admin Panel-এ Channel ID ঠিক আছে কি না দেখুন (public হলে @username, private হলে -100 দিয়ে শুরু হওয়া ID) এবং বটটিকে ওই চ্যানেলে Admin করুন।");
+    }
+    if (data.description === "Forbidden: bot is not a member of the channel chat" || data.description === "Bad Request: not enough rights to get members") {
+      throw new Error("বটটি এই চ্যানেলের Admin নয়। Telegram channel settings থেকে বটটিকে Admin করুন।");
+    }
+    throw new Error(data.description || "Telegram could not verify this channel. Check the channel ID and bot admin permission.");
+  }
   return joinedStatuses.includes(data.result?.status) || (data.result?.status === "restricted" && data.result?.is_member === true);
 }
 function adminAllowed(req) {
@@ -110,6 +118,19 @@ export default async function handler(req, res) {
         ...(databaseError ? { databaseError } : {}),
         telegramConfigured: Boolean(process.env.BOT_TOKEN)
       });
+    }
+    if (action === "leaderboard" && req.method === "GET") {
+      const users = await read("users") || {};
+      const ranking = Object.entries(users)
+        .filter(([id,u]) => u && u.status !== "blocked" && Number(u.totalEarned || 0) > 0)
+        .map(([id,u]) => ({
+          id, name: String(u.name || u.username || "User").slice(0,80),
+          username: String(u.username || ""), photoUrl: String(u.photoUrl || ""),
+          totalEarned: Number(u.totalEarned || 0), referralCount: Number(u.referralCount || 0)
+        }))
+        .sort((a,b) => b.totalEarned-a.totalEarned)
+        .slice(0,10);
+      return send(res, 200, ranking);
     }
     if (action === "admin-login" && req.method === "POST") {
       if (!process.env.ADMIN_KEY || req.body?.key !== process.env.ADMIN_KEY) return send(res, 401, { error: "Invalid admin key" });
