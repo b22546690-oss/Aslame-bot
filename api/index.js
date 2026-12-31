@@ -26,7 +26,14 @@ async function write(path, value) { await database().ref(path).set(value); }
 async function patch(path, value) { await database().ref(path).update(value); }
 async function remove(path) { await database().ref(path).remove(); }
 async function transactRoot(mutator) {
-  const result = await database().ref("/").transaction(current => {
+  // Keep the data cached so the first transaction pass sees real values, not null.
+  const ref = database().ref("/");
+  const keep = () => {};
+  ref.on("value", keep);
+  let result;
+  try {
+  await ref.once("value");
+  result = await ref.transaction(current => {
     const root = current && typeof current === "object" ? current : rootDefaults();
     root.settings ||= {};
     root.users ||= {};
@@ -34,6 +41,7 @@ async function transactRoot(mutator) {
     root.withdrawals ||= {};
     return mutator(root);
   });
+  } finally { ref.off("value", keep); }
   if (!result.committed) throw new Error("Database transaction could not be completed. Please retry.");
   return result.snapshot.val();
 }
@@ -79,6 +87,19 @@ function adminAllowed(req) {
 async function getSettings() {
   return await read("settings/main") || { channels: [], referralBonus: 5, minWithdraw: 50, botUsername: "", deviceProtection: true, ipProtection: true };
 }
+const bannedMessage = "এক ডিভাইসে একাধিক অ্যাকাউন্ট খোলার কারণে এই অ্যাকাউন্টটি ব্যান করা হয়েছে।";
+// The first account seen on a device owns it. Returns the owner's ID if it is someone else.
+function deviceOwner(root, uid, deviceHash) {
+  const registered = root.devices[deviceHash];
+  if (registered) return registered === uid ? null : registered;
+  // Accounts created before the device registry existed.
+  const first = Object.entries(root.users)
+    .filter(([, u]) => u.deviceHash === deviceHash)
+    .sort(([, a], [, b]) => Number(a.createdAt || 0) - Number(b.createdAt || 0))[0];
+  const owner = first ? first[0] : uid;
+  root.devices[deviceHash] = owner;
+  return owner === uid ? null : owner;
+}
 function values(obj) { return Object.entries(obj || {}).map(([id, value]) => ({ id, ...value })); }
 function safeTask(id, d) {
   return { id, title: d.title, description: d.description || "", type: d.type || "channel", channelId: d.channelId || "", channelUrl: d.channelUrl || d.taskUrl || "", reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false };
@@ -94,7 +115,7 @@ export default async function handler(req, res) {
   const origin = process.env.APP_ORIGIN || "https://aslame-bot.vercel.app";
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data, X-Admin-Key");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data, X-Admin-Key, X-Device-ID, X-Device-Fingerprint");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   if (req.method === "OPTIONS") return res.status(204).end();
   const action = req.query?.action || req.body?.action;
@@ -217,7 +238,7 @@ export default async function handler(req, res) {
             u.balance=operation==="add"?current+n:current-n;
             u.balanceAdjustments=Number(u.balanceAdjustments||0)+(operation==="add"?n:-n);
             u.lastBalanceNote=String(note).slice(0,200);
-          } else { u.status=operation==="block"?"blocked":"active"; u.statusNote=String(note).slice(0,200); }
+          } else { u.status=operation==="block"?"blocked":"active"; u.deviceExempt=operation==="unblock"; u.statusNote=String(note).slice(0,200); }
           root.users[String(uid)]=u; return root;
         });
         return send(res,200,{ok:true});
@@ -252,7 +273,9 @@ export default async function handler(req, res) {
     if (!user) return;
     const uid = String(user.id);
     const existingUser = await read("users/" + uid);
-    if (existingUser?.status === "blocked") return send(res,403,{error:"আপনার অ্যাকাউন্টটি অ্যাডমিন ব্লক করেছেন। সাপোর্টে যোগাযোগ করুন।"});
+    if (existingUser?.status === "blocked") return send(res,403,{error:existingUser.statusNote === bannedMessage ? bannedMessage : "আপনার অ্যাকাউন্টটি অ্যাডমিন ব্লক করেছেন। সাপোর্টে যোগাযোগ করুন।", banned:true});
+    // Only bootstrap (which runs the device check) may create an account.
+    if (action !== "bootstrap" && !existingUser) return send(res,403,{error:"অ্যাপটি বন্ধ করে আবার খুলুন।"});
     if (action === "bootstrap" && req.method === "GET") {
       const referralCode = String(req.query?.ref || "");
       const settingsBefore = await getSettings();
@@ -261,29 +284,46 @@ export default async function handler(req, res) {
       const ip=String(Array.isArray(trustedIpHeader)?trustedIpHeader[0]:trustedIpHeader).split(",")[0].trim().replace(/^::ffff:/i,"");
       const deviceHash=deviceId?hashValue(deviceId):"";
       const ipHash=ip?hashValue(ip):"";
-      let wasCreated=false, newReferrer=null;
+      const fingerprint=String(req.headers["x-device-fingerprint"]||"").slice(0,200);
+      const fingerprintHash=fingerprint?hashValue(fingerprint):"";
+      let wasCreated=false, newReferrer=null, banned=false;
       await transactRoot(root => {
         const settings=root.settings.main||settingsBefore;
-        if (!root.users[uid]) {
-          if(settings.deviceProtection!==false && deviceHash){
-            const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.deviceHash===deviceHash);
-            if(duplicate) throw new Error("এই ডিভাইস থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে।");
+        wasCreated=false; newReferrer=null; banned=false;
+        root.devices ||= {};
+        const current=root.users[uid];
+        if (current?.status==="blocked") { banned=true; return root; }
+        if (settings.deviceProtection!==false && !current?.deviceExempt) {
+          if (!deviceHash) throw new Error("ডিভাইস যাচাই করা যায়নি। অ্যাপটি আপডেট করে আবার খুলুন।");
+          let owner=deviceOwner(root,uid,deviceHash);
+          // New account with cleared storage: same phone details on the same network.
+          if (!owner && !current && fingerprintHash && ipHash) {
+            owner=Object.entries(root.users).find(([id,u])=>id!==uid&&u.fingerprintHash===fingerprintHash&&u.ipHash===ipHash)?.[0];
+            if (owner) root.devices[deviceHash]=owner; // keep the device with its real owner
           }
+          if (owner) {
+            banned=true;
+            root.users[uid]={ ...(current || {telegramId:uid,name:[user.first_name,user.last_name].filter(Boolean).join(" ")||"User",username:user.username||"",balance:0,totalEarned:0,referralCount:0,createdAt:Date.now()}), deviceHash, fingerprintHash, ipHash, status:"blocked", statusNote:bannedMessage, duplicateOf:owner };
+            return root;
+          }
+        }
+        if (!current) {
           if(settings.ipProtection!==false && !ipHash) throw new Error("আপনার IP ঠিকানা যাচাই করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।");
           if(settings.ipProtection!==false && ipHash){
             const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.ipHash===ipHash);
             if(duplicate) throw new Error("এই IP ঠিকানা থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে। অন্য নেটওয়ার্ক ব্যবহার করুন বা সাপোর্টে যোগাযোগ করুন।");
           }
           const referrer=referralCode&&referralCode!==uid&&root.users[referralCode]?referralCode:null;
-          root.users[uid]={telegramId:uid,name:[user.first_name,user.last_name].filter(Boolean).join(" ")||"User",username:user.username||"",photoUrl:user.photo_url||"",balance:0,totalEarned:0,referralCount:0,pendingReferralCount:0,completedTasks:[],verifiedChannels:[],referredBy:referrer,referralCredited:false,referralStatus:referrer?"pending":"none",deviceHash,ipHash,status:"active",createdAt:Date.now()};
+          root.users[uid]={telegramId:uid,name:[user.first_name,user.last_name].filter(Boolean).join(" ")||"User",username:user.username||"",photoUrl:user.photo_url||"",balance:0,totalEarned:0,referralCount:0,pendingReferralCount:0,completedTasks:[],verifiedChannels:[],referredBy:referrer,referralCredited:false,referralStatus:referrer?"pending":"none",deviceHash,fingerprintHash,ipHash,status:"active",createdAt:Date.now()};
           if(referrer){newReferrer=referrer;const ref=root.users[referrer];ref.pendingReferralCount=Number(ref.pendingReferralCount||0)+1;root.users[referrer]=ref;}
           wasCreated=true;
         } else {
           const p=root.users[uid]; p.name=[user.first_name,user.last_name].filter(Boolean).join(" ")||p.name||"User";p.username=user.username||p.username||"";p.photoUrl=user.photo_url||p.photoUrl||"";
-          if(deviceHash&&!p.deviceHash)p.deviceHash=deviceHash;if(ipHash&&!p.ipHash)p.ipHash=ipHash;root.users[uid]=p;
+          if(deviceHash&&!p.deviceHash)p.deviceHash=deviceHash;if(fingerprintHash&&!p.fingerprintHash)p.fingerprintHash=fingerprintHash;if(ipHash&&!p.ipHash)p.ipHash=ipHash;root.users[uid]=p;
         }
         return root;
       });
+      if(banned) return send(res,403,{error:bannedMessage,banned:true});
       if(wasCreated&&newReferrer) await notifyTelegram(newReferrer,"🎉 <b>আপনার নতুন রেফারেল এসেছে!</b>\nনতুন ইউজার: "+String(user.first_name||"User").replace(/[<>]/g,"")+"\nস্ট্যাটাস: ⏳ Pending\n\nআপনার বোনাস চ্যানেল ভেরিফিকেশন সম্পন্ন হলে যোগ হবে।");
       const [profile, settings, tasks] = await Promise.all([read("users/" + uid), getSettings(), read("tasks")]);
       const botUsername = settings.botUsername || process.env.BOT_USERNAME || "";

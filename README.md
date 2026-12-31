@@ -37,6 +37,7 @@ The admin key is held in the page's memory for the current session; it is not wr
 ## How rewards work
 
 - A user must verify all mandatory channels before using the app.
+- With device protection on, the first account used on a device owns it. Any other account opened on that device is banned at once. Unblocking a user in the admin panel exempts them from this check. Detection relies on browser data and can be evaded, so keep manual withdrawal review.
 - Each task checks membership with Telegram and credits its reward once per user. The task completion cap is enforced transactionally.
 - A referral is attached when a new user opens the Mini App through a `startapp` referral link. The referrer receives the configured bonus once the new user verifies a mandatory channel.
 - A withdrawal request reserves the requested amount from the user's balance. Approval completes the request; rejection refunds the reserved amount.
