@@ -26,7 +26,7 @@ function verifyTelegram(initData) {
   const a = Buffer.from(hash, "hex"), b = Buffer.from(expected, "hex");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   const authDate = Number(params.get("auth_date"));
-  if (!authDate || Date.now() / 1000 - authDate > 3600) return null;
+  if (!authDate || Date.now() / 1000 - authDate > 3600 || authDate > Date.now() / 1000 + 60) return null;
   try { return JSON.parse(params.get("user") || "{}"); } catch { return null; }
 }
 async function requireUser(req, res) {
@@ -39,7 +39,7 @@ async function telegramMember(channelId, uid) {
   const response = await fetch("https://api.telegram.org/bot" + process.env.BOT_TOKEN + "/getChatMember?chat_id=" + encodeURIComponent(channelId) + "&user_id=" + encodeURIComponent(uid));
   const data = await response.json();
   if (!data.ok) throw new Error(data.description || "Telegram could not verify this channel. Check the channel ID and bot admin permission.");
-  return joinedStatuses.includes(data.result?.status);
+  return joinedStatuses.includes(data.result?.status) || (data.result?.status === "restricted" && data.result?.is_member === true);
 }
 function adminAllowed(req) {
   return Boolean(process.env.ADMIN_KEY) && req.headers["x-admin-key"] === process.env.ADMIN_KEY;
@@ -49,7 +49,7 @@ async function getSettings(store) {
   const snap = await settingsRef(store).get();
   return snap.exists ? snap.data() : { channels: [], referralBonus: 5, minWithdraw: 50, botUsername: "" };
 }
-function safeTask(doc) { const d = doc.data(); return { id: doc.id, title: d.title, channelUrl: d.channelUrl, reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false }; }
+function safeTask(doc) { const d = doc.data(); return { id: doc.id, title: d.title, channelId: d.channelId, channelUrl: d.channelUrl, reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false }; }
 
 export default async function handler(req, res) {
   const origin = process.env.APP_ORIGIN || "https://aslame-bot.vercel.app";
@@ -166,7 +166,6 @@ export default async function handler(req, res) {
             const bonus = Number(settings.referralBonus || 0);
             patch.referralCredited = true;
             patch.referralCreditedAt = Date.now();
-            patch.balance = Field().increment(bonus);
             tx.update(referrerRef, { balance: Field().increment(bonus), referralCount: Field().increment(1) });
           }
         }
