@@ -73,8 +73,14 @@ async function getSettings() {
 }
 function values(obj) { return Object.entries(obj || {}).map(([id, value]) => ({ id, ...value })); }
 function safeTask(id, d) {
-  return { id, title: d.title, channelId: d.channelId, channelUrl: d.channelUrl, reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false };
+  return { id, title: d.title, description: d.description || "", type: d.type || "channel", channelId: d.channelId || "", channelUrl: d.channelUrl || d.taskUrl || "", reward: d.reward, limit: d.limit, completed: d.completed || 0, active: d.active !== false };
 }
+function hashValue(value) { return crypto.createHash("sha256").update(String(process.env.ADMIN_KEY || process.env.BOT_TOKEN || "device-lock") + ":" + String(value)).digest("hex"); }
+async function notifyTelegram(uid, message) {
+  if (!process.env.BOT_TOKEN || !uid) return;
+  try { await fetch("https://api.telegram.org/bot" + process.env.BOT_TOKEN + "/sendMessage", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({chat_id:String(uid),text:message,parse_mode:"HTML"}) }); } catch {}
+}
+
 
 export default async function handler(req, res) {
   const origin = process.env.APP_ORIGIN || "https://aslame-bot.vercel.app";
@@ -117,7 +123,7 @@ export default async function handler(req, res) {
         if (!Array.isArray(body.channels) || bonus < 0 || !Number.isFinite(bonus) || minimum < 0 || !Number.isFinite(minimum)) return send(res, 400, { error: "Invalid settings values." });
         const channels = body.channels.map(c => ({ title: String(c.title || "").trim(), id: String(c.id || "").trim(), url: String(c.url || "").trim() }));
         if (channels.some(c => !c.title || !c.id || !/^https:\/\/t\.me\//i.test(c.url))) return send(res, 400, { error: "Each channel needs a title, channel ID and https://t.me/ link." });
-        await write("settings/main", { channels, referralBonus: bonus, minWithdraw: minimum, botUsername: String(body.botUsername || "").replace(/^@/, "").trim() });
+        await write("settings/main", { channels, referralBonus: bonus, minWithdraw: minimum, botUsername: String(body.botUsername || "").replace(/^@/, "").trim(), deviceProtection: body.deviceProtection !== false, ipProtection: body.ipProtection !== false });
         return send(res, 200, { ok: true });
       }
       if (action === "admin-tasks" && req.method === "GET") {
@@ -125,10 +131,11 @@ export default async function handler(req, res) {
         return send(res, 200, values(tasks).sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0)).map(t => safeTask(t.id, t)));
       }
       if (action === "admin-tasks" && req.method === "POST") {
-        const { title, channelUrl, channelId, reward, limit } = req.body || {};
-        if (!String(title || "").trim() || !String(channelId || "").trim() || !/^https:\/\/t\.me\//i.test(String(channelUrl || "")) || !(Number(reward) > 0) || !(Number(limit) > 0)) return send(res, 400, { error: "Enter task title, channel ID, Telegram link, reward and completion limit." });
+        const { title, description="", type="channel", channelUrl="", channelId="", reward, limit } = req.body || {};
+        const taskType=type==="screenshot"?"screenshot":"channel";
+        if (!String(title || "").trim() || !(Number(reward) > 0) || !(Number(limit) > 0) || (taskType==="channel" && (!String(channelId).trim() || !/^https:\/\/t\.me\//i.test(String(channelUrl))))) return send(res, 400, { error: "Task name, reward, limit and valid Telegram channel details are required for channel tasks." });
         const id = database().ref("tasks").push().key;
-        await write("tasks/" + id, { title: String(title).trim(), channelId: String(channelId).trim(), channelUrl: String(channelUrl).trim(), reward: Number(reward), limit: Math.floor(Number(limit)), completed: 0, active: true, createdAt: Date.now() });
+        await write("tasks/" + id, { title:String(title).trim(), description:String(description).trim(), type:taskType, channelId:String(channelId).trim(), channelUrl:String(channelUrl).trim(), reward:Number(reward), limit:Math.floor(Number(limit)), completed:0, active:true, createdAt:Date.now() });
         return send(res, 200, { ok: true, id });
       }
       if (action === "admin-task-update" && req.method === "POST") {
@@ -175,7 +182,47 @@ export default async function handler(req, res) {
       }
       if (action === "admin-users" && req.method === "GET") {
         const users = await read("users") || {};
-        return send(res, 200, values(users).sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0)).slice(0,100));
+        return send(res, 200, values(users).sort((a,b) => Number(b.createdAt||0)-Number(a.createdAt||0)).slice(0,200));
+      }
+      if (action === "admin-user-action" && req.method === "POST") {
+        const { uid, operation, amount, note = "" } = req.body || {};
+        if (!uid || !["add","subtract","block","unblock"].includes(operation)) return send(res,400,{error:"Select a valid user action."});
+        await transactRoot(root => {
+          const u=root.users[String(uid)]; if(!u) throw new Error("User not found.");
+          if(operation==="add" || operation==="subtract"){
+            const n=Number(amount); if(!Number.isFinite(n)||n<=0) throw new Error("Enter a valid amount greater than zero.");
+            const current=Number(u.balance||0);
+            if(operation==="subtract" && n>current) throw new Error("Balance is not enough to subtract.");
+            u.balance=operation==="add"?current+n:current-n;
+            u.balanceAdjustments=Number(u.balanceAdjustments||0)+(operation==="add"?n:-n);
+            u.lastBalanceNote=String(note).slice(0,200);
+          } else { u.status=operation==="block"?"blocked":"active"; u.statusNote=String(note).slice(0,200); }
+          root.users[String(uid)]=u; return root;
+        });
+        return send(res,200,{ok:true});
+      }
+      if (action === "admin-submissions" && req.method === "GET") {
+        const items=await read("submissions")||{};
+        return send(res,200,values(items).sort((a,b)=>Number(b.createdAt||0)-Number(a.createdAt||0)).slice(0,150));
+      }
+      if (action === "admin-submission-action" && req.method === "POST") {
+        const {id,decision,note=""}=req.body||{};
+        if(!id||!["approve","reject"].includes(decision)) return send(res,400,{error:"Choose approve or reject."});
+        await transactRoot(root=>{
+          const item=root.submissions?.[String(id)]; if(!item) throw new Error("Submission not found.");
+          if(item.status!=="pending") throw new Error("This submission has already been reviewed.");
+          item.status=decision==="approve"?"approved":"rejected"; item.adminNote=String(note).slice(0,300); item.processedAt=Date.now();
+          if(decision==="approve"){
+            const u=root.users[String(item.uid)]; const task=root.tasks[String(item.taskId)];
+            if(!u||!task) throw new Error("User or task not found.");
+            u.balance=Number(u.balance||0)+Number(item.reward||task.reward||0);
+            u.totalEarned=Number(u.totalEarned||0)+Number(item.reward||task.reward||0);
+            u.completedTasks=[...new Set([...(u.completedTasks||[]),String(item.taskId)])];
+            task.completed=Number(task.completed||0)+1; root.tasks[String(item.taskId)]=task; root.users[String(item.uid)]=u;
+          }
+          root.submissions[String(id)]=item; return root;
+        });
+        return send(res,200,{ok:true});
       }
       return send(res, 404, { error: "Unknown admin action." });
     }
@@ -183,15 +230,38 @@ export default async function handler(req, res) {
     const user = await requireUser(req, res);
     if (!user) return;
     const uid = String(user.id);
+    const existingUser = await read("users/" + uid);
+    if (existingUser?.status === "blocked") return send(res,403,{error:"আপনার অ্যাকাউন্টটি অ্যাডমিন ব্লক করেছেন। সাপোর্টে যোগাযোগ করুন।"});
     if (action === "bootstrap" && req.method === "GET") {
       const referralCode = String(req.query?.ref || "");
+      const settingsBefore = await getSettings();
+      const deviceId=String(req.headers["x-device-id"]||"").slice(0,160);
+      const ip=String(req.headers["x-forwarded-for"]||req.socket?.remoteAddress||"").split(",")[0].trim();
+      const deviceHash=deviceId?hashValue(deviceId):"";
+      const ipHash=ip?hashValue(ip):"";
+      let wasCreated=false, newReferrer=null;
       await transactRoot(root => {
+        const settings=root.settings.main||settingsBefore;
         if (!root.users[uid]) {
-          const referrer = referralCode && referralCode !== uid ? referralCode : null;
-          root.users[uid] = { telegramId: uid, name: [user.first_name, user.last_name].filter(Boolean).join(" ") || "User", username: user.username || "", balance: 0, referralCount: 0, completedTasks: [], verifiedChannels: [], referredBy: referrer, referralCredited: false, createdAt: Date.now() };
+          if(settings.deviceProtection!==false && deviceHash){
+            const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.deviceHash===deviceHash);
+            if(duplicate) throw new Error("এই ডিভাইস থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে।");
+          }
+          if(settings.ipProtection!==false && ipHash){
+            const duplicate=Object.entries(root.users).find(([id,u])=>id!==uid&&u.ipHash===ipHash);
+            if(duplicate) throw new Error("এই IP ঠিকানা থেকে আগে একটি অ্যাকাউন্ট খোলা হয়েছে। অন্য নেটওয়ার্ক ব্যবহার করুন বা সাপোর্টে যোগাযোগ করুন।");
+          }
+          const referrer=referralCode&&referralCode!==uid&&root.users[referralCode]?referralCode:null;
+          root.users[uid]={telegramId:uid,name:[user.first_name,user.last_name].filter(Boolean).join(" ")||"User",username:user.username||"",photoUrl:user.photo_url||"",balance:0,totalEarned:0,referralCount:0,pendingReferralCount:0,completedTasks:[],verifiedChannels:[],referredBy:referrer,referralCredited:false,referralStatus:referrer?"pending":"none",deviceHash,ipHash,status:"active",createdAt:Date.now()};
+          if(referrer){newReferrer=referrer;const ref=root.users[referrer];ref.pendingReferralCount=Number(ref.pendingReferralCount||0)+1;root.users[referrer]=ref;}
+          wasCreated=true;
+        } else {
+          const p=root.users[uid]; p.name=[user.first_name,user.last_name].filter(Boolean).join(" ")||p.name||"User";p.username=user.username||p.username||"";p.photoUrl=user.photo_url||p.photoUrl||"";
+          if(deviceHash&&!p.deviceHash)p.deviceHash=deviceHash;if(ipHash&&!p.ipHash)p.ipHash=ipHash;root.users[uid]=p;
         }
         return root;
       });
+      if(wasCreated&&newReferrer) await notifyTelegram(newReferrer,"🎉 <b>আপনার নতুন রেফারেল এসেছে!</b>\nনতুন ইউজার: "+String(user.first_name||"User").replace(/[<>]/g,"")+"\nস্ট্যাটাস: ⏳ Pending\n\nআপনার বোনাস চ্যানেল ভেরিফিকেশন সম্পন্ন হলে যোগ হবে।");
       const [profile, settings, tasks] = await Promise.all([read("users/" + uid), getSettings(), read("tasks")]);
       const botUsername = settings.botUsername || process.env.BOT_USERNAME || "";
       return send(res, 200, { user: { ...profile, telegramId: uid }, settings: { ...settings, botUsername }, tasks: values(tasks || {}).filter(t => t.active !== false).map(t => safeTask(t.id, t)) });
@@ -208,14 +278,17 @@ export default async function handler(req, res) {
         const verified = new Set(profile.verifiedChannels || []);
         verified.add(channelId);
         profile.verifiedChannels = [...verified];
-        if (required && !profile.referralCredited && profile.referredBy && profile.referredBy !== uid) {
+        const allRequired=(settings.channels||[]).every(c=>verified.has(String(c.id)));
+        if (allRequired && !profile.referralCredited && profile.referredBy && profile.referredBy !== uid) {
           const referrer = root.users[String(profile.referredBy)];
           if (referrer) {
             const bonus = Number(settings.referralBonus || 0);
             profile.referralCredited = true;
             profile.referralCreditedAt = Date.now();
             referrer.balance = Number(referrer.balance || 0) + bonus;
+            referrer.totalEarned = Number(referrer.totalEarned || 0) + bonus;
             referrer.referralCount = Number(referrer.referralCount || 0) + 1;
+            referrer.pendingReferralCount = Math.max(0,Number(referrer.pendingReferralCount||0)-1);
           }
         }
         root.users[uid] = profile;
@@ -223,11 +296,26 @@ export default async function handler(req, res) {
       });
       return send(res, 200, { joined: true });
     }
+    if (action === "submit-task-screenshot" && req.method === "POST") {
+      const taskId=String(req.body?.taskId||""), imageData=String(req.body?.imageData||""), note=String(req.body?.note||"").slice(0,500);
+      const task=await read("tasks/"+taskId);
+      if(!task||task.active===false||task.type!=="screenshot") return send(res,404,{error:"Screenshot task is unavailable."});
+      if(!/^data:image\/(png|jpeg|jpg|webp);base64,/.test(imageData)||imageData.length>900000) return send(res,400,{error:"সঠিক ছবি দিন। ছবির সাইজ 650KB-এর মধ্যে রাখুন।"});
+      const id=database().ref("submissions").push().key;
+      await transactRoot(root=>{
+        const profile=root.users[uid]||{}, completed=profile.completedTasks||[];
+        if(completed.includes(taskId)) throw new Error("আপনি এই কাজটি আগেই সম্পন্ন করেছেন।");
+        const existing=Object.values(root.submissions||{}).some(x=>x.uid===uid&&x.taskId===taskId&&x.status==="pending");
+        if(existing) throw new Error("এই কাজের স্ক্রিনশট আগে থেকেই Pending আছে।");
+        root.submissions||={};root.submissions[id]={uid,taskId,title:task.title,reward:Number(task.reward),imageData,note,status:"pending",createdAt:Date.now()};return root;
+      });
+      return send(res,200,{ok:true,id,status:"pending"});
+    }
     if (action === "complete-task" && req.method === "POST") {
       const taskId = String(req.body?.taskId || "");
       if (!taskId) return send(res, 400, { error: "Task ID required." });
       const task = await read("tasks/" + taskId);
-      if (!task || task.active === false) return send(res, 404, { error: "Task is unavailable." });
+      if (!task || task.active === false || task.type==="screenshot") return send(res, 404, { error: "This task requires screenshot submission or is unavailable." });
       if (!await telegramMember(task.channelId, uid)) return send(res, 403, { error: "Join the task channel first, then verify." });
       let reward = 0;
       await transactRoot(root => {
@@ -239,6 +327,7 @@ export default async function handler(req, res) {
         reward = Number(freshTask.reward);
         freshTask.completed = Number(freshTask.completed || 0) + 1;
         profile.balance = Number(profile.balance || 0) + reward;
+        profile.totalEarned = Number(profile.totalEarned || 0) + reward;
         profile.completedTasks = [...completed, taskId];
         root.tasks[taskId] = freshTask;
         root.users[uid] = profile;
